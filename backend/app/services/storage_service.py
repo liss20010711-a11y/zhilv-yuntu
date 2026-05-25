@@ -1,4 +1,7 @@
 import json
+import logging
+
+from sqlalchemy import inspect, text
 
 from app.config import SessionLocal, engine
 from app.models.db_models import TripRecord
@@ -12,15 +15,27 @@ from app.models.schemas import (
     TripTokenStatsItem,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def init_db() -> None:
-    """初始化数据库表结构。"""
+    """初始化数据库表结构，兼容旧库自动补齐缺失列。"""
     from app.config import Base
 
     Base.metadata.create_all(bind=engine)
 
+    inspector = inspect(engine)
+    if "trip_records" in inspector.get_table_names():
+        existing_columns = {col["name"] for col in inspector.get_columns("trip_records")}
+        if "user_id" not in existing_columns:
+            logger.info("迁移: 为 trip_records 添加 user_id 列")
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE trip_records ADD COLUMN user_id INTEGER REFERENCES users(id)"))
+                conn.commit()
 
-def save_itinerary(itinerary: Itinerary) -> str:
+
+
+def save_itinerary(itinerary: Itinerary, user_id: int) -> str:
     """保存或更新完整 itinerary，并返回 trip_id。"""
     init_db()
 
@@ -34,12 +49,14 @@ def save_itinerary(itinerary: Itinerary) -> str:
         existing_record = (
             session.query(TripRecord)
             .filter(TripRecord.trip_id == itinerary.trip_id)
+            .filter(TripRecord.user_id == user_id)
             .first()
         )
 
         if existing_record is None:
             record = TripRecord(
                 trip_id=itinerary.trip_id,
+                user_id=user_id,
                 destination=itinerary.destination,
                 summary=itinerary.summary,
                 itinerary_json=itinerary_json,
@@ -56,13 +73,18 @@ def save_itinerary(itinerary: Itinerary) -> str:
         session.close()
 
 
-def get_itinerary_by_trip_id(trip_id: str) -> TripDetailResponse | None:
+def get_itinerary_by_trip_id(trip_id: str, user_id: int) -> TripDetailResponse | None:
     """根据 trip_id 读取已保存 itinerary，找不到时返回 None。"""
     init_db()
 
     session = SessionLocal()
     try:
-        record = session.query(TripRecord).filter(TripRecord.trip_id == trip_id).first()
+        record = (
+            session.query(TripRecord)
+            .filter(TripRecord.trip_id == trip_id)
+            .filter(TripRecord.user_id == user_id)
+            .first()
+        )
         if record is None:
             return None
 
@@ -79,7 +101,7 @@ def get_itinerary_by_trip_id(trip_id: str) -> TripDetailResponse | None:
         session.close()
 
 
-def list_saved_itineraries() -> TripListResponse:
+def list_saved_itineraries(user_id: int) -> TripListResponse:
     """返回已保存行程的摘要列表。"""
     init_db()
 
@@ -87,6 +109,7 @@ def list_saved_itineraries() -> TripListResponse:
     try:
         records = (
             session.query(TripRecord)
+            .filter(TripRecord.user_id == user_id)
             .order_by(TripRecord.updated_at.desc(), TripRecord.id.desc())
             .all()
         )
@@ -106,7 +129,7 @@ def list_saved_itineraries() -> TripListResponse:
         session.close()
 
 
-def get_token_stats() -> TokenStatsResponse:
+def get_token_stats(user_id: int) -> TokenStatsResponse:
     """统计所有已保存行程的 token 消耗。"""
     init_db()
 
@@ -114,6 +137,7 @@ def get_token_stats() -> TokenStatsResponse:
     try:
         records = (
             session.query(TripRecord)
+            .filter(TripRecord.user_id == user_id)
             .order_by(TripRecord.updated_at.desc(), TripRecord.id.desc())
             .all()
         )
@@ -150,13 +174,18 @@ def get_token_stats() -> TokenStatsResponse:
         session.close()
 
 
-def delete_itinerary_by_trip_id(trip_id: str) -> bool:
+def delete_itinerary_by_trip_id(trip_id: str, user_id: int) -> bool:
     """根据 trip_id 删除已保存行程，删除成功返回 True。"""
     init_db()
 
     session = SessionLocal()
     try:
-        record = session.query(TripRecord).filter(TripRecord.trip_id == trip_id).first()
+        record = (
+            session.query(TripRecord)
+            .filter(TripRecord.trip_id == trip_id)
+            .filter(TripRecord.user_id == user_id)
+            .first()
+        )
         if record is None:
             return False
 

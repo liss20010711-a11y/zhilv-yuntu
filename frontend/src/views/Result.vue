@@ -4,10 +4,10 @@ import { message } from "ant-design-vue";
 
 import AmapTripMap from "../components/AmapTripMap.vue";
 import {
+  downloadMarkdownExport,
+  downloadPdfExport,
   editTrip,
   fetchWeatherForecast,
-  getMarkdownExportUrl,
-  getPdfExportUrl,
   saveTrip,
 } from "../services/api";
 import type { Itinerary, WeatherForecastResponse } from "../types";
@@ -98,6 +98,37 @@ const dayBudgetItems = computed(() => {
   });
 });
 
+const hotelRecommendations = computed(() => {
+  if (!props.itinerary) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const result: {
+    key: number;
+    name: string;
+    level: string;
+    price: number;
+    address: string;
+  }[] = [];
+
+  for (const day of props.itinerary.days) {
+    if (!day.hotel) continue;
+    const name = day.hotel.name;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    result.push({
+      key: result.length + 1,
+      name,
+      level: day.hotel.level || "舒适型",
+      price: day.hotel.estimated_cost || 0,
+      address: day.hotel.address || day.hotel.location || "待补充",
+    });
+  }
+
+  return result;
+});
+
 const mapPoints = computed(() => {
   if (!props.itinerary) {
     return [];
@@ -116,6 +147,7 @@ const mapPoints = computed(() => {
       poiId: spot.poi_id,
       imageUrl: spot.image_url,
       description: spot.description || "暂无说明",
+      xiaohongshuUrl: `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(spot.name)}&type=51`,
     }))
   );
 });
@@ -233,19 +265,20 @@ async function openPdfExport() {
   }
 
   const exportWindow = window.open("about:blank", "_blank");
+  if (!exportWindow) {
+    message.warning("弹窗被浏览器阻止，请允许本站弹窗后重试。");
+    return;
+  }
+
   exportingPdf.value = true;
   try {
     await saveTrip(itineraryToExport);
-    const exportUrl = getPdfExportUrl(itineraryToExport.trip_id);
-    if (exportWindow) {
-      exportWindow.location.href = exportUrl;
-    } else {
-      window.location.href = exportUrl;
-    }
+    const blobUrl = await downloadPdfExport(itineraryToExport.trip_id);
+    exportWindow.location.href = blobUrl;
   } catch (error) {
     console.error(error);
-    exportWindow?.close();
-    message.error("导出 PDF 前同步当前行程失败。");
+    exportWindow.close();
+    message.error("导出 PDF 失败。");
   } finally {
     exportingPdf.value = false;
   }
@@ -257,20 +290,14 @@ async function openMarkdownExport() {
     return;
   }
 
-  const exportWindow = window.open("about:blank", "_blank");
   exportingMarkdown.value = true;
   try {
     await saveTrip(itineraryToExport);
-    const exportUrl = getMarkdownExportUrl(itineraryToExport.trip_id);
-    if (exportWindow) {
-      exportWindow.location.href = exportUrl;
-    } else {
-      window.location.href = exportUrl;
-    }
+    await downloadMarkdownExport(itineraryToExport.trip_id);
+    message.success("Markdown 已下载");
   } catch (error) {
     console.error(error);
-    exportWindow?.close();
-    message.error("导出 Markdown 前同步当前行程失败。");
+    message.error("导出 Markdown 失败。");
   } finally {
     exportingMarkdown.value = false;
   }
@@ -389,6 +416,35 @@ async function handleEdit() {
         <div class="budget-total">
           <span>预估总费用</span>
           <strong>¥{{ itinerary.estimated_budget.toFixed(0) }}</strong>
+        </div>
+      </section>
+
+      <section class="result-card result-card--full">
+        <div class="result-card__title">住宿推荐</div>
+        <div v-if="hotelRecommendations.length === 0" class="weather-state">
+          暂无住宿推荐信息。
+        </div>
+        <div v-else class="hotel-grid">
+          <article
+            v-for="hotel in hotelRecommendations"
+            :key="hotel.key"
+            class="hotel-card"
+          >
+            <div class="hotel-card__header">
+              <span class="hotel-card__level">{{ hotel.level }}</span>
+            </div>
+            <div class="hotel-card__body">
+              <div class="hotel-card__name">{{ hotel.name }}</div>
+              <div class="hotel-card__line">
+                <strong>每晚预估：</strong>
+                <span class="hotel-card__price">{{ hotel.price.toFixed(0) }} 元</span>
+              </div>
+              <div class="hotel-card__line">
+                <strong>地址：</strong>
+                <span>{{ hotel.address }}</span>
+              </div>
+            </div>
+          </article>
         </div>
       </section>
 
@@ -519,6 +575,12 @@ async function handleEdit() {
                 <span>{{ point.address }}</span>
               </div>
               <div class="point-card__desc">{{ point.description }}</div>
+              <a
+                class="point-card__xhs"
+                :href="point.xiaohongshuUrl"
+                target="_blank"
+                rel="noopener"
+              >小红书攻略 →</a>
             </div>
           </article>
         </div>
@@ -540,30 +602,49 @@ async function handleEdit() {
 
             <div class="day-card__body">
               <div class="day-card__section">
-                <strong>主要景点：</strong>
-                <span>{{ day.spots[0]?.name || "未安排" }}</span>
+                <strong>景点安排：</strong>
               </div>
-              <div class="day-card__section">
-                <strong>景点地址：</strong>
-                <span>{{ day.spots[0]?.address || day.spots[0]?.location || "待补充" }}</span>
+              <div
+                v-for="(spot, sIdx) in day.spots"
+                :key="sIdx"
+                class="day-card__spot"
+                :class="{ 'day-card__spot--last': sIdx === day.spots.length - 1 }"
+              >
+                <div class="spot-index">景点 {{ sIdx + 1 }}</div>
+                <div class="spot-name">{{ spot.name || "未安排" }}</div>
+                <div class="spot-meta">
+                  <span v-if="spot.start_time">{{ spot.start_time }} - {{ spot.end_time }}</span>
+                  <span v-if="spot.estimated_cost != null">预估 ¥{{ spot.estimated_cost }}</span>
+                </div>
+                <div class="spot-address">{{ spot.address || spot.location || "地址待补充" }}</div>
+                <div class="spot-desc" v-if="spot.description">{{ spot.description }}</div>
               </div>
+
+              <div v-if="day.transport.length" class="day-card__section">
+                <strong>交通信息：</strong>
+                <div v-for="(t, tIdx) in day.transport" :key="tIdx" class="transport-item">
+                  <span>
+                    {{ t.mode }} · {{ t.from_place }} → {{ t.to_place }}
+                  </span>
+                  <span class="transport-info">
+                    {{
+                      t.distance_km != null
+                        ? `${t.distance_km.toFixed(2)} km / ${t.estimated_minutes ?? 0} 分钟`
+                        : t.duration || ""
+                    }}
+                  </span>
+                </div>
+              </div>
+
               <div class="day-card__section">
                 <strong>餐饮建议：</strong>
                 <span>{{ day.meals[0]?.name || "未安排" }}</span>
+                <div v-if="day.meals[0]?.estimated_cost" class="meal-cost">人均约 ¥{{ day.meals[0]?.estimated_cost }}</div>
+                <div v-if="day.meals[0]?.notes" class="meal-notes">{{ day.meals[0]?.notes }}</div>
               </div>
               <div class="day-card__section">
                 <strong>住宿安排：</strong>
                 <span>{{ day.hotel?.name || "未安排" }}</span>
-              </div>
-              <div class="day-card__section">
-                <strong>交通信息：</strong>
-                <span>
-                  {{
-                    day.transport[0]?.distance_km != null
-                      ? `${day.transport[0].distance_km.toFixed(2)} km / ${day.transport[0].estimated_minutes ?? 0} 分钟`
-                      : day.transport[0]?.duration || "待补充"
-                  }}
-                </span>
               </div>
               <div class="day-card__section">
                 <strong>备注：</strong>
@@ -970,6 +1051,80 @@ async function handleEdit() {
   line-height: 1.7;
 }
 
+.point-card__xhs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(254, 44, 85, 0.1), rgba(255, 88, 80, 0.08));
+  color: #fe2c55;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.2s;
+}
+
+.point-card__xhs:hover {
+  background: linear-gradient(135deg, rgba(254, 44, 85, 0.18), rgba(255, 88, 80, 0.14));
+}
+
+.hotel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.hotel-card {
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(98, 116, 164, 0.08);
+  background: #fbfcff;
+}
+
+.hotel-card__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(251, 191, 36, 0.08));
+  color: #92400e;
+  font-weight: 700;
+}
+
+.hotel-card__level {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.15);
+  font-size: 12px;
+}
+
+.hotel-card__body {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+}
+
+.hotel-card__name {
+  color: #1f2937;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.hotel-card__line {
+  color: #475467;
+  line-height: 1.7;
+}
+
+.hotel-card__price {
+  color: #f59e0b;
+  font-weight: 800;
+  font-size: 16px;
+}
+
 .day-list {
   display: grid;
   gap: 12px;
@@ -1028,6 +1183,84 @@ async function handleEdit() {
 .day-card__section {
   color: #475467;
   line-height: 1.7;
+}
+
+.day-card__spot {
+  margin: 8px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8f9ff;
+  border-left: 3px solid #8a67cf;
+}
+
+.day-card__spot--last {
+  margin-bottom: 12px;
+}
+
+.spot-index {
+  font-size: 11px;
+  font-weight: 700;
+  color: #8a67cf;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 2px;
+}
+
+.spot-name {
+  font-weight: 650;
+  color: #1e293b;
+  font-size: 15px;
+}
+
+.spot-meta {
+  margin-top: 4px;
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  color: #667085;
+}
+
+.spot-address {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.spot-desc {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #475467;
+  line-height: 1.6;
+}
+
+.transport-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+  color: #475467;
+}
+
+.transport-info {
+  flex-shrink: 0;
+  color: #667085;
+  font-size: 12px;
+}
+
+.meal-cost {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f59e0b;
+}
+
+.meal-notes {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.5;
 }
 
 .empty-state {

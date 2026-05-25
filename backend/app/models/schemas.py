@@ -211,3 +211,26 @@ class TokenStatsResponse(BaseModel):
     total_completion_tokens: int = Field(default=0, ge=0, description="总输出 token")
     total_tokens: int = Field(default=0, ge=0, description="总 token")
     items: list[TripTokenStatsItem] = Field(default_factory=list, description="各行程 token 明细")
+
+
+# ---- Auth ----
+
+class UserRegisterRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=50, description="用户名")
+    password: str = Field(..., min_length=6, max_length=100, description="密码")
+
+
+class UserLoginRequest(BaseModel):
+    username: str = Field(..., description="用户名")
+    password: str = Field(..., description="密码")
+
+
+class TokenResponse(BaseModel):
+    access_token: str = Field(..., description="JWT 令牌")
+    token_type: str = Field(default="bearer", description="令牌类型")
+
+
+class UserInfoResponse(BaseModel):
+    id: int = Field(..., description="用户 ID")
+    username: str = Field(..., description="用户名")
+    created_at: datetime | None = Field(default=None, description="注册时间")

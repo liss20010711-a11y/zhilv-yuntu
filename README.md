@@ -436,6 +436,7 @@ docker run -d --name tripplanner-redis -p 6379:6379 redis:7
 
 ```bash
 docker start tripplanner-redis
+.\venv\Scripts\Activate.ps1
 ```
 
 在 `backend/.env` 中设置 `REDIS_ENABLED=true` 开启缓存（天气、地图、RAG 检索与 Rerank 结果）。
@@ -447,8 +448,8 @@ cd TripPlannerDemo
 cd backend
 pip install -r requirements.txt
 # 手动复制 .env.example 为 .env，并填写你的配置
-uvicorn app.api.main:app --host 0.0.0.0 --port 8000
-```
+uvicorn app.api.main:app --host 127.0.0.1 --port 8000
+
 
 启动后访问：
 

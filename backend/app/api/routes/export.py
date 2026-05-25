@@ -1,8 +1,10 @@
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse, Response
 
+from app.api.dependencies import get_current_user
+from app.models.db_models import User
 from app.services.export_service import itinerary_to_markdown, itinerary_to_pdf_bytes
 from app.services.storage_service import get_itinerary_by_trip_id
 
@@ -18,9 +20,12 @@ def _build_inline_filename_header(filename: str) -> dict[str, str]:
 
 
 @router.get("/{trip_id}/markdown", response_class=PlainTextResponse)
-def export_trip_markdown(trip_id: str) -> PlainTextResponse:
+def export_trip_markdown(
+    trip_id: str,
+    current_user: User = Depends(get_current_user),
+) -> PlainTextResponse:
     """把已保存 itinerary 导出为 Markdown 文本。"""
-    trip_detail = get_itinerary_by_trip_id(trip_id)
+    trip_detail = get_itinerary_by_trip_id(trip_id, current_user.id)
     if trip_detail is None:
         raise HTTPException(status_code=404, detail="Trip not found.")
 
@@ -33,9 +38,12 @@ def export_trip_markdown(trip_id: str) -> PlainTextResponse:
 
 
 @router.get("/{trip_id}/pdf", response_class=Response)
-def export_trip_pdf(trip_id: str) -> Response:
+def export_trip_pdf(
+    trip_id: str,
+    current_user: User = Depends(get_current_user),
+) -> Response:
     """把已保存 itinerary 导出为 PDF。"""
-    trip_detail = get_itinerary_by_trip_id(trip_id)
+    trip_detail = get_itinerary_by_trip_id(trip_id, current_user.id)
     if trip_detail is None:
         raise HTTPException(status_code=404, detail="Trip not found.")
 

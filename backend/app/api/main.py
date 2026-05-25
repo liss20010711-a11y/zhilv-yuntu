@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.auth import router as auth_router
 from app.api.routes.export import router as export_router
 from app.api.routes.trip import router as trip_router
 from app.api.routes.weather import router as weather_router
@@ -40,6 +41,7 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
+app.include_router(auth_router)
 app.include_router(trip_router)
 app.include_router(export_router)
 app.include_router(weather_router)

@@ -1,5 +1,7 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from app.api.dependencies import get_current_user
+from app.models.db_models import User
 from app.models.schemas import (
     Itinerary,
     TokenStatsResponse,
@@ -23,33 +25,42 @@ router = APIRouter(prefix="/trip", tags=["trip"])
 
 
 @router.get("", response_model=TripListResponse)
-def list_trips() -> TripListResponse:
+def list_trips(current_user: User = Depends(get_current_user)) -> TripListResponse:
     """返回已保存行程的摘要列表。"""
-    return list_saved_itineraries()
+    return list_saved_itineraries(current_user.id)
 
 
 @router.post("/generate", response_model=Itinerary)
-def generate_trip(request: TripRequest) -> Itinerary:
+def generate_trip(
+    request: TripRequest,
+    current_user: User = Depends(get_current_user),
+) -> Itinerary:
     """生成结构化 itinerary。"""
     return generate_trip_itinerary(request)
 
 
 @router.get("/stats", response_model=TokenStatsResponse)
-def get_trip_token_stats() -> TokenStatsResponse:
+def get_trip_token_stats(current_user: User = Depends(get_current_user)) -> TokenStatsResponse:
     """返回所有已保存行程的 token 消耗统计。"""
-    return get_token_stats()
+    return get_token_stats(current_user.id)
 
 
 @router.post("/edit", response_model=Itinerary)
-def edit_trip(request: TripEditRequest) -> Itinerary:
+def edit_trip(
+    request: TripEditRequest,
+    current_user: User = Depends(get_current_user),
+) -> Itinerary:
     """根据用户编辑指令返回更新后的 itinerary。"""
     return edit_trip_itinerary(request)
 
 
 @router.post("/save")
-def save_trip(request: TripSaveRequest) -> dict[str, str]:
+def save_trip(
+    request: TripSaveRequest,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str]:
     """保存 itinerary，并返回 trip_id。"""
-    saved_trip_id = save_itinerary(request.itinerary)
+    saved_trip_id = save_itinerary(request.itinerary, current_user.id)
     return {
         "message": "Trip itinerary saved successfully.",
         "trip_id": saved_trip_id,
@@ -57,18 +68,24 @@ def save_trip(request: TripSaveRequest) -> dict[str, str]:
 
 
 @router.get("/{trip_id}", response_model=TripDetailResponse)
-def get_trip_detail(trip_id: str) -> TripDetailResponse:
+def get_trip_detail(
+    trip_id: str,
+    current_user: User = Depends(get_current_user),
+) -> TripDetailResponse:
     """根据 trip_id 查询已保存 itinerary。"""
-    trip_detail = get_itinerary_by_trip_id(trip_id)
+    trip_detail = get_itinerary_by_trip_id(trip_id, current_user.id)
     if trip_detail is None:
         raise HTTPException(status_code=404, detail="Trip not found.")
     return trip_detail
 
 
 @router.delete("/{trip_id}")
-def delete_trip(trip_id: str) -> dict[str, str]:
+def delete_trip(
+    trip_id: str,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str]:
     """根据 trip_id 删除已保存 itinerary。"""
-    deleted = delete_itinerary_by_trip_id(trip_id)
+    deleted = delete_itinerary_by_trip_id(trip_id, current_user.id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Trip not found.")
     return {

@@ -60,8 +60,8 @@ def _clean_user_tips(tips: list[str], destination: str | None = None) -> list[st
     ]
 
 
-def _build_demo_spot_names(destination: str, rag_contexts: list[str], day_count: int) -> list[str]:
-    """从攻略片段里挑出更像样的演示景点名称。"""
+def _build_demo_spot_names(destination: str, rag_contexts: list[str], day_count: int) -> list[list[str]]:
+    """从攻略片段里挑出更像样的演示景点名称，每天返回2-4个。"""
     candidate_names: list[str] = []
     joined_context = "\n".join(rag_contexts)
 
@@ -73,11 +73,24 @@ def _build_demo_spot_names(destination: str, rag_contexts: list[str], day_count:
         candidate_names.append("崇圣寺三塔")
     if "洱海生态廊道" in joined_context:
         candidate_names.append("洱海生态廊道")
+    if "苍山" in joined_context:
+        candidate_names.append("苍山国家地质公园")
+    if "双廊" in joined_context:
+        candidate_names.append("双廊古镇")
 
-    while len(candidate_names) < day_count:
+    while len(candidate_names) < day_count * 2:
         candidate_names.append(f"{destination} 推荐景点 {len(candidate_names) + 1}")
 
-    return candidate_names[:day_count]
+    result: list[list[str]] = []
+    idx = 0
+    for day_index in range(day_count):
+        spots_per_day = min(2 + (day_index % 2), len(candidate_names) - idx)
+        if spots_per_day <= 0:
+            spots_per_day = 1
+        result.append(candidate_names[idx : idx + spots_per_day])
+        idx += spots_per_day
+
+    return result
 
 
 def _stable_bucket(text: str, modulo: int) -> int:
@@ -223,13 +236,18 @@ def _maybe_enrich_itinerary_with_map_data(
     itinerary: Itinerary,
     city: str | None = None,
     request_budget: float | None = None,
+    travelers: int = 2,
+    dietary_preferences: list[str] | None = None,
 ) -> Itinerary:
     """按开关补充地图信息，并在最后统一刷新预算。"""
     if ENABLE_AMAP_ENRICHMENT:
         try:
-            itinerary = enrich_itinerary_with_map_data(itinerary, city=city)
-        except Exception:
-            pass
+            itinerary = enrich_itinerary_with_map_data(
+                itinerary, city=city, travelers=travelers, dietary_preferences=dietary_preferences,
+            )
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("地图数据补充失败: %s", exc)
 
     return _refresh_budget_breakdown(itinerary, request_budget=request_budget)
 
@@ -294,13 +312,16 @@ def generate_trip_itinerary(request: TripRequest) -> Itinerary:
         if llm_draft is not None:
             llm_day = next((item for item in llm_draft.days if item.day_index == day_number), None)
 
-        spot_name = llm_day.spot_name if llm_day is not None else fallback_spot_names[index]
-        theme = llm_day.theme if llm_day is not None else f"{request.destination} 第 {day_number} 天轻松游"
-        spot_description = (
-            llm_day.spot_description
-            if llm_day is not None
-            else "根据本地攻略和旅行偏好安排，适合用半天时间慢慢游览。"
+        fallback_names = fallback_spot_names[index]
+        spot_names = llm_day.spot_names if llm_day is not None and llm_day.spot_names else [fallback_names[0]]
+        spot_descriptions = (
+            llm_day.spot_descriptions
+            if llm_day is not None and llm_day.spot_descriptions
+            else ["根据本地攻略和旅行偏好安排，适合用半天时间慢慢游览。" for _ in spot_names]
         )
+        while len(spot_descriptions) < len(spot_names):
+            spot_descriptions.append("推荐游览。")
+        theme = llm_day.theme if llm_day is not None else f"{request.destination} 第 {day_number} 天轻松游"
         meal_name = llm_day.meal_name if llm_day is not None else f"{request.destination} 特色餐饮 {day_number}"
         meal_note = (
             llm_day.meal_notes
@@ -312,22 +333,22 @@ def generate_trip_itinerary(request: TripRequest) -> Itinerary:
             if llm_day is not None
             else "今天以轻松游览为主，建议根据体力和天气灵活调整停留时间。"
         )
-        ticket_cost = _estimate_ticket_cost(spot_name, spot_description)
+        day_ticket_cost = sum(_estimate_ticket_cost(name, desc) for name, desc in zip(spot_names, spot_descriptions))
 
         raw_days.append(
             {
                 "day_index": day_number,
                 "date": current_date,
                 "theme": theme,
-                "spot_name": spot_name,
-                "spot_description": spot_description,
+                "spot_names": spot_names,
+                "spot_descriptions": spot_descriptions,
                 "meal_name": meal_name,
                 "meal_note": meal_note,
                 "daily_note": daily_note,
-                "ticket_cost": ticket_cost,
+                "ticket_cost": day_ticket_cost,
             }
         )
-        ticket_costs.append(ticket_cost)
+        ticket_costs.append(day_ticket_cost)
 
     ticket_total = round(sum(ticket_costs), 2)
     target_total = request.budget * (
@@ -369,21 +390,47 @@ def generate_trip_itinerary(request: TripRequest) -> Itinerary:
 
     days: list[DayPlan] = []
     for index, raw_day in enumerate(raw_days):
-        spot_name = str(raw_day["spot_name"])
+        spot_names = raw_day["spot_names"]
+        spot_descs = raw_day["spot_descriptions"]
+        spot_count = len(spot_names)
+
+        spots: list[SpotItem] = []
+        for s_idx, (s_name, s_desc) in enumerate(zip(spot_names, spot_descs)):
+            hour = 10 + s_idx * 2
+            start_t = f"{min(hour, 20):02d}:00"
+            end_t = f"{min(hour + 2, 22):02d}:00"
+            spots.append(SpotItem(
+                name=str(s_name),
+                start_time=start_t,
+                end_time=end_t,
+                description=str(s_desc),
+                estimated_cost=round(float(raw_day["ticket_cost"]) / spot_count, 2),
+                location=request.destination,
+            ))
+
+        transports: list[TransportItem] = []
+        if spot_count >= 2:
+            for s_idx in range(spot_count - 1):
+                transports.append(TransportItem(
+                    mode="打车",
+                    from_place=str(spot_names[s_idx]),
+                    to_place=str(spot_names[s_idx + 1]),
+                    estimated_cost=round(daily_transport_costs[index] / spot_count, 2),
+                    duration="15 分钟",
+                ))
+        transports.append(TransportItem(
+            mode="打车",
+            from_place=f"{request.destination} 出发点",
+            to_place=str(spot_names[0]),
+            estimated_cost=round(daily_transport_costs[index] / spot_count, 2),
+            duration="30 分钟",
+        ))
+
         day_plan = DayPlan(
             day_index=int(raw_day["day_index"]),
             date=raw_day["date"],
             theme=str(raw_day["theme"]),
-            spots=[
-                SpotItem(
-                    name=spot_name,
-                    start_time="10:00",
-                    end_time="12:00",
-                    description=str(raw_day["spot_description"]),
-                    estimated_cost=float(raw_day["ticket_cost"]),
-                    location=request.destination,
-                )
-            ],
+            spots=spots,
             meals=[
                 MealItem(
                     name=str(raw_day["meal_name"]),
@@ -393,20 +440,12 @@ def generate_trip_itinerary(request: TripRequest) -> Itinerary:
                 )
             ],
             hotel=HotelItem(
-                name=f"{request.destination} {hotel_level}住宿 {index + 1}",
+                name=f"{request.destination}{hotel_level}酒店",
                 level=hotel_level,
                 estimated_cost=daily_hotel_costs[index],
                 location=f"{request.destination} 市区",
             ),
-            transport=[
-                TransportItem(
-                    mode="打车",
-                    from_place=f"{request.destination} 出发点",
-                    to_place=spot_name,
-                    estimated_cost=daily_transport_costs[index],
-                    duration="30 分钟",
-                )
-            ],
+            transport=transports,
             notes=[
                 f"当前旅行节奏：{request.pace or '适中'}",
                 str(raw_day["daily_note"]),
@@ -453,6 +492,8 @@ def generate_trip_itinerary(request: TripRequest) -> Itinerary:
         itinerary,
         city=request.destination,
         request_budget=request.budget,
+        travelers=request.travelers,
+        dietary_preferences=request.dietary_preferences,
     )
 
 
@@ -479,17 +520,20 @@ def edit_trip_itinerary(request: TripEditRequest) -> Itinerary:
         day_edit_draft, edit_token_usage = generate_day_edit_draft(request, target_day)
         if day_edit_draft is not None:
             target_day.theme = day_edit_draft.theme
-            if target_day.spots:
-                target_day.spots[0].name = day_edit_draft.spot_name
-                target_day.spots[0].description = day_edit_draft.spot_description
-                target_day.spots[0].estimated_cost = _estimate_ticket_cost(
-                    day_edit_draft.spot_name,
-                    day_edit_draft.spot_description,
-                )
-                target_day.spots[0].address = None
-                target_day.spots[0].latitude = None
-                target_day.spots[0].longitude = None
-                target_day.spots[0].poi_id = None
+            if day_edit_draft.spot_names:
+                target_day.spots = []
+                for s_idx, (s_name, s_desc) in enumerate(zip(
+                    day_edit_draft.spot_names,
+                    day_edit_draft.spot_descriptions
+                    + [""] * max(0, len(day_edit_draft.spot_names) - len(day_edit_draft.spot_descriptions)),
+                )):
+                    target_day.spots.append(SpotItem(
+                        name=s_name,
+                        start_time=f"{min(10 + s_idx * 2, 20):02d}:00",
+                        end_time=f"{min(12 + s_idx * 2, 22):02d}:00",
+                        description=s_desc or "编辑后的景点说明",
+                        estimated_cost=_estimate_ticket_cost(s_name, s_desc),
+                    ))
             if target_day.meals:
                 target_day.meals[0].name = day_edit_draft.meal_name
                 target_day.meals[0].notes = day_edit_draft.meal_notes
@@ -506,13 +550,15 @@ def edit_trip_itinerary(request: TripEditRequest) -> Itinerary:
                 target_day.notes.append("已根据用户要求把节奏调整得更轻松。")
 
             if "不要安排" in request.user_instruction and target_day.spots:
-                target_day.spots[0].name = "自由活动 / 弹性安排"
-                target_day.spots[0].description = "根据用户要求，减少固定景点安排，保留更多自由活动时间。"
-                target_day.spots[0].estimated_cost = 0.0
-                target_day.spots[0].address = None
-                target_day.spots[0].latitude = None
-                target_day.spots[0].longitude = None
-                target_day.spots[0].poi_id = None
+                target_day.spots = [
+                    SpotItem(
+                        name="自由活动 / 弹性安排",
+                        start_time="10:00",
+                        end_time="18:00",
+                        description="根据用户要求，减少固定景点安排，保留更多自由活动时间。",
+                        estimated_cost=0.0,
+                    )
+                ]
 
     updated_itinerary.source_notes.append(
         f"已根据用户编辑指令更新行程：{request.user_instruction}"

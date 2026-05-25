@@ -20,8 +20,8 @@ class PlannerDayDraft(BaseModel):
 
     day_index: int = Field(..., ge=1)
     theme: str = Field(..., description="当天的简短主题")
-    spot_name: str = Field(..., description="当天主要景点名称")
-    spot_description: str = Field(..., description="推荐该景点的简短理由")
+    spot_names: list[str] = Field(default_factory=list, description="当天2-4个景点名称")
+    spot_descriptions: list[str] = Field(default_factory=list, description="对应每个景点的简短推荐理由")
     meal_name: str = Field(..., description="当天的餐饮或餐厅建议")
     meal_notes: str = Field(..., description="简短的用餐说明")
     daily_note: str = Field(..., description="当天的一条简短规划备注")
@@ -39,25 +39,31 @@ class DayEditDraft(BaseModel):
     """LLM 返回的单日编辑草稿。"""
 
     theme: str = Field(..., description="编辑后的当天主题")
-    spot_name: str = Field(..., description="编辑后的主要景点名称")
-    spot_description: str = Field(..., description="编辑后的景点说明")
+    spot_names: list[str] = Field(default_factory=list, description="编辑后的景点名称列表")
+    spot_descriptions: list[str] = Field(default_factory=list, description="编辑后的景点说明列表")
     meal_name: str = Field(..., description="编辑后的餐饮名称")
     meal_notes: str = Field(..., description="编辑后的餐饮说明")
     daily_note: str = Field(..., description="编辑后的当天备注")
 
 
 def _normalize_day_edit_payload(payload: dict) -> dict:
-    """兼容模型返回的两种单日编辑格式。"""
-    if "spot_name" in payload and "meal_name" in payload and "daily_note" in payload:
+    """兼容模型返回的多种单日编辑格式。"""
+    if "spot_names" in payload and "meal_name" in payload and "daily_note" in payload:
         return payload
+    if "spot_name" in payload and "meal_name" in payload and "daily_note" in payload:
+        normalized = dict(payload)
+        normalized.setdefault("spot_names", [payload.get("spot_name", "")])
+        normalized.setdefault("spot_descriptions", [payload.get("spot_description", "")])
+        return normalized
 
     normalized = dict(payload)
 
     spots = payload.get("spots")
     if isinstance(spots, list) and spots:
-        first_spot = spots[0] or {}
-        normalized.setdefault("spot_name", first_spot.get("name", ""))
-        normalized.setdefault("spot_description", first_spot.get("description", ""))
+        names = [s.get("name", "") if isinstance(s, dict) else str(s) for s in spots]
+        descriptions = [s.get("description", "") if isinstance(s, dict) else "" for s in spots]
+        normalized.setdefault("spot_names", names)
+        normalized.setdefault("spot_descriptions", descriptions)
 
     meals = payload.get("meals")
     if isinstance(meals, list) and meals:
@@ -166,8 +172,8 @@ def generate_planner_draft(
         "需要遵守用户给出的目的地、预算、节奏和本地攻略上下文。"
         "你必须只输出一个 JSON 对象，不要输出 Markdown，不要输出解释文字，不要输出代码块。"
         "输出内容必须严格符合给定的结构化字段要求。"
-        "如果用户在额外备注里提出了明确诉求，例如看日落、不想早起、少辣、拍照等，你要优先把这些诉求落实到具体某一天的主要景点或当天安排里，而不是只写成泛泛的提示。"
-        "如果用户明确提到想看日落，请优先把适合看日落的地点安排为某一天的主要景点，或至少让当天主景点与日落安排保持强关联。"
+        "如果用户在额外备注里提出了明确诉求，例如看日落、不想早起、少辣、拍照等，你要优先把这些诉求落实到具体某一天的景点或当天安排里，而不是只写成泛泛的提示。"
+        "如果用户明确提到想看日落，请优先把适合看日落的地点安排为某一天的景点之一，或至少让当天景点与日落安排保持强关联。"
     )
 
     human_prompt = f"""
@@ -189,28 +195,28 @@ def generate_planner_draft(
 要求：
 1. 输出一个整体 summary。
 2. 输出 {day_count} 天的 daily draft。
-3. 每天只给一个主要景点、一个餐饮建议和一条当天备注。
+3. 每天给出2-4个景点、一个餐饮建议和一条当天备注。
 4. tips 保持简洁。
 5. day_index 必须从 1 到 {day_count}。
-6. 如果额外备注里有“想看日落”“不想早起”这类明确要求，必须在 days 中体现，不要只放到 tips。
-7. 如果安排了看日落，当天的 spot_name 应尽量就是适合看日落的地点，或与 daily_note 中的日落安排保持一致，避免“主景点”和“日落地点”完全割裂。
-8. 每天的安排要符合“轻松”节奏，避免过满、避免太早出发。
+6. 如果额外备注里有”想看日落””不想早起”这类明确要求，必须在 days 中体现，不要只放到 tips。
+7. 如果安排了看日落，当天的 spot_names 中应尽量包含适合看日落的地点，或与 daily_note 中的日落安排保持一致，避免”主景点”和”日落地点”完全割裂。
+8. 每天的安排要符合”轻松”节奏，避免过满、避免太早出发。
 9. 餐饮建议尽量优先使用本地攻略上下文里已经出现的特色餐饮。
 10. 只返回 JSON 对象，不要返回任何额外说明，不要使用 ```json 代码块。
 
 JSON 结构示例：
 {{
-  "summary": "整体概述",
-  "tips": ["提示1", "提示2"],
-  "days": [
+  “summary”: “整体概述”,
+  “tips”: [“提示1”, “提示2”],
+  “days”: [
     {{
-      "day_index": 1,
-      "theme": "当天主题",
-      "spot_name": "主要景点",
-      "spot_description": "景点推荐理由",
-      "meal_name": "餐饮名称",
-      "meal_notes": "餐饮说明",
-      "daily_note": "当天备注"
+      “day_index”: 1,
+      “theme”: “当天主题”,
+      “spot_names”: [“景点1”, “景点2”, “景点3”],
+      “spot_descriptions”: [“景点1推荐理由”, “景点2推荐理由”, “景点3推荐理由”],
+      “meal_name”: “餐饮名称”,
+      “meal_notes”: “餐饮说明”,
+      “daily_note”: “当天备注”
     }}
   ]
 }}
@@ -320,8 +326,8 @@ def generate_day_edit_draft(
 JSON 结构示例：
 {{
   "theme": "编辑后的当天主题",
-  "spot_name": "编辑后的主要景点",
-  "spot_description": "编辑后的景点说明",
+  "spot_names": ["编辑后的景点1", "编辑后的景点2"],
+  "spot_descriptions": ["编辑后的景点1说明", "编辑后的景点2说明"],
   "meal_name": "编辑后的餐饮名称",
   "meal_notes": "编辑后的餐饮说明",
   "daily_note": "编辑后的当天备注"
